@@ -1,0 +1,115 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20
+  },
+  "configurePresets": [
+    {
+      "name": "msvc-x64-base",
+      "hidden": true,
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64"
+    },
+    {
+      "name": "debug-dll-x64",
+      "inherits": "msvc-x64-base",
+      "displayName": "Debug DLL - MSVC x64",
+      "binaryDir": "${sourceDir}/build/msvc-debug-x64"
+    },
+    {
+      "name": "release-dll-x64",
+      "inherits": "msvc-x64-base",
+      "displayName": "Release DLL - MSVC x64",
+      "binaryDir": "${sourceDir}/build/msvc-release-x64"
+    },
+    {
+      "name": "msvc-x86-base",
+      "hidden": true,
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32"
+    },
+    {
+      "name": "release-dll-x86",
+      "inherits": "msvc-x86-base",
+      "displayName": "Release DLL - MSVC x86",
+      "binaryDir": "${sourceDir}/build/msvc-release-x86"
+    },
+    {
+      "name": "macos-release-base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "10.15"
+      }
+    },
+    {
+      "name": "release-dylib-macos-arm64",
+      "inherits": "macos-release-base",
+      "displayName": "Release dylib - macOS arm64",
+      "binaryDir": "${sourceDir}/build/macos-release-arm64",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64"
+      }
+    },
+    {
+      "name": "release-dylib-macos-x86_64",
+      "inherits": "macos-release-base",
+      "displayName": "Release dylib - macOS x86_64",
+      "binaryDir": "${sourceDir}/build/macos-release-x86_64",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "x86_64"
+      }
+    },
+    {
+      "name": "linux-release-base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "release-so-linux",
+      "inherits": "linux-release-base",
+      "displayName": "Release .so - Linux x64",
+      "binaryDir": "${sourceDir}/build/linux-release-x64"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug-dll-x64",
+      "configurePreset": "debug-dll-x64",
+      "configuration": "Debug",
+      "targets": ["rapidbuf"]
+    },
+    {
+      "name": "release-dll-x64",
+      "configurePreset": "release-dll-x64",
+      "configuration": "Release",
+      "targets": ["rapidbuf"]
+    },
+    {
+      "name": "release-dll-x86",
+      "configurePreset": "release-dll-x86",
+      "configuration": "Release",
+      "targets": ["rapidbuf"]
+    },
+    {
+      "name": "release-dylib-macos-arm64",
+      "configurePreset": "release-dylib-macos-arm64",
+      "targets": ["rapidbuf"]
+    },
+    {
+      "name": "release-dylib-macos-x86_64",
+      "configurePreset": "release-dylib-macos-x86_64",
+      "targets": ["rapidbuf"]
+    },
+    {
+      "name": "release-so-linux",
+      "configurePreset": "release-so-linux",
+      "targets": ["rapidbuf"]
+    }
+  ]
+}

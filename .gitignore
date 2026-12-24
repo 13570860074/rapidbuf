@@ -1,0 +1,42 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.vs/
+
+# CMake & Native Build
+/build/
+/out/
+/install/
+cmake-build-*/
+compile_commands.json
+*.o
+*.obj
+*.dylib
+*.so
+*.dll
+*.lib
+*.a
+*.pdb
+*.exp
+*.ilk
+
+# TypeScript / Node.js
+node_modules/
+typescript/dist/
+*.tsbuildinfo
+*.tgz
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# C# / .NET
+csharp/bin/
+csharp/obj/
+tests/csharp/bin/
+tests/csharp/obj/
