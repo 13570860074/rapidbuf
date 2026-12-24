@@ -1,75 +1,76 @@
+English | [简体中文](./README.zh-CN.md)
+
 # Rapidbuf
 
-`Rapidbuf` 是二进制对象读写库。核心通过稳定的 C ABI 提供流式对象、数组和标量编解码，
-业务字段由调用方使用 `field_id` 定义。C、C++ 通过动态库调用同一实现，TypeScript、C# 和 Python 则采用各语言的纯原生零依赖实现，
-核心原生实现使用 FlatBuffers，但公开头文件和调用方不依赖 C++ 或 FlatBuffers 类型。
+`Rapidbuf` is a binary object serialization and random-access reading library. Its native core exposes a stable C ABI for streaming object, array, and scalar encoding/decoding, where business fields are addressed by caller-defined `field_id`s. C and C++ share the same native implementation via a dynamic (or static) library, while TypeScript, C#, and Python provide pure native zero-dependency implementations in each language. Internally, the native core uses FlatBuffers for wire encoding, without exposing C++ or FlatBuffers types in public headers or to callers.
 
-## 目录
+## Core Features & Mechanisms
+
+- **RapidJSON-like Schema-less Streaming Ergonomics**: No `.fbs` / `.proto` schema files or code-generation build steps required. Writing uses a top-down stack-based streaming API (`beginObject`/`endObject`, `beginArray`/`endArray`, `set*`/`add*`) closely modeled after `RapidJSON`'s `Writer` (`StartObject`/`EndObject`, `StartArray`/`EndArray`), eliminating raw `FlatBufferBuilder`'s bottom-up constraint of serializing child strings, vectors, and sub-tables before opening the parent table. Existing RapidJSON / JSON serialization code can migrate to high-speed binary encoding simply by replacing string keys with integer `field_id` enums.
+- **Standard FlatBuffers Wire Compatibility**: Business `field_id`s (`0..32764`) map directly to FlatBuffers `vtable` slots with zero string-key overhead; buffers are byte-for-byte bidirectionally compatible with native C/C++ FlatBuffers `Table` / `vector` accessors and `.fbs`-generated code.
+- **Zero-Parse `O(1)` Random Access & Zero-Copy Views**: Unlike `RapidJSON`'s `Document::Parse`, which scans the entire payload to allocate an in-memory DOM tree, `Reader` validates only the root table header on open with zero heap allocations. Fields resolve in `O(1)` via `vtable` offsets, and strings, byte slices, and numeric arrays (`double[]`, `int32[]`, etc.) borrow zero-copy views directly from the input buffer.
+- **Unified Cross-Language API**: C and C++ share a stable C ABI native core (supporting both static/shared CMake linking and runtime dynamic loading, compatible down to C99 / C++03), while TypeScript (npm `rapidbuf`), C# (`net20..net8.0`), and Python (`3.9+`) provide API-aligned, pure native implementations with zero third-party runtime dependencies.
+- **Zero-Allocation Hot-Path Reuse**: The native core includes thread-local `Builder` reuse slots and zero-copy `finishView` output borrowing, and the C++, TypeScript, C#, and Python APIs all support `reset()` instance reuse.
+
+## Directory Layout
 
 ```text
 rapidbuf/
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── 3rdparty/
-│   └── flatbuffers-25.12.19/ # 内置 FlatBuffers C++ 头文件依赖（仅供原生核心私有实现使用）
+│   └── flatbuffers-25.12.19/ # Vendored FlatBuffers C++ headers (private to the native core)
 ├── include/
-│   ├── rapidbuf.h          # 公开 C ABI、状态码、句柄和视图
-│   └── rapidbuf.hpp        # C++03 面向对象封装（rapidbuf::Builder / Reader，静态/动态双模式通用）
+│   ├── rapidbuf.h          # Public C ABI, status codes, handles, and views
+│   └── rapidbuf.hpp        # C++03 OOP wrapper (rapidbuf::Builder / Reader, static & dynamic modes)
 ├── src/
-│   ├── detail.h            # 内部辅助与版本常量声明
-│   ├── rapidbuf.cpp        # 公共版本入口
-│   ├── builder.cpp         # 流式 Builder 和写入 C ABI
-│   └── reader.cpp          # Reader、数据验证和读取 C ABI
-├── tests/                  # C++/C ABI/Python/C# 单元测试与基准测试
+│   ├── detail.h            # Internal helpers and version constant declarations
+│   ├── rapidbuf.cpp        # Public version entry points
+│   ├── builder.cpp         # Streaming Builder and write C ABI
+│   └── reader.cpp          # Reader, validation, and read C ABI
+├── tests/                  # C++ / C ABI / Python / C# unit tests and benchmarks
 ├── csharp/
-│   └── Rapidbuf.cs         # 纯 C# 零依赖实现（兼容 net20..net8.0，对齐 C++ / TS）
+│   └── Rapidbuf.cs         # Pure C# zero-dependency implementation (net20..net8.0, aligned with C++ / TS)
 ├── python/
-│   └── rapidbuf.py         # 纯 Python 零依赖实现（兼容 Python 3.9+，对齐 C++ / TS / C#）
-├── typescript/             # 纯 TypeScript 零依赖实现（npm 包 rapidbuf，对齐 C++ / C# / Python）
+│   └── rapidbuf.py         # Pure Python zero-dependency implementation (Python 3.9+, aligned with C++ / TS / C#)
+├── typescript/             # Pure TypeScript zero-dependency implementation (npm package rapidbuf, aligned with C++ / C# / Python)
 └── loader/
-    ├── c/rapidbuf-c.h      # C99 动态加载和函数表
-    └── cpp/rapidbuf-cpp.h  # C++03 同名 inline 适配层
+    ├── c/rapidbuf-c.h      # C99 dynamic loader and function table
+    └── cpp/rapidbuf-cpp.h  # C++03 drop-in inline adapter layer
 ```
 
-## 编码布局
+## Wire Format & Layout
 
-当前实现使用 FlatBuffers 作为底层编码，不写入 Rapidbuf 专属文件标识，也不在缓冲区内写入 wire 版本。
-业务协议版本由外层消息或调用方管理；`rapidbuf_get_abi_version()` 用于匹配动态库的 C ABI，`rapidbuf_get_proto_version()` 返回当前 Rapidbuf 协议版本号（两者当前均为 `1`）。
-每次 `rapidbuf_builder_finish` 都生成一个独立根对象。
+The current implementation uses FlatBuffers as its underlying wire encoding, writing neither a Rapidbuf-specific file identifier nor an embedded wire version into the buffer.
+Application protocol versioning is managed by the outer message or caller; `rapidbuf_get_abi_version()` matches the C ABI of the dynamic library, and `rapidbuf_get_proto_version()` returns the current Rapidbuf protocol version (both are currently `1`).
+Each `rapidbuf_builder_finish` produces an independent root object.
 
-对象字段使用 `uint32_t field_id` 寻址。同一对象内重复写入 field ID 会返回错误。数组元素类型一致，
-首个元素确定类型，也支持尚未确定元素类型的空数组。支持以下值类型：
+Object fields are addressed using `uint32_t field_id`. Writing duplicate field IDs within the same object returns an error. Arrays are homogeneous—the first element determines the element type—and empty arrays without an element type are also supported. Supported value types:
 
 ```text
 bool, int32, uint32, int64, uint64, float, double
 UTF-8 string, byte[], object, array
 ```
 
-字符串和字节字段显式携带长度，字符串允许包含 `\0`。对象与数组可以嵌套。
-field id 和字段类型的具体含义由调用双方约定，缓冲区不保存额外的类型目录。
+String and byte fields carry explicit lengths, and strings may contain `\0`. Objects and arrays can be nested.
+The semantics of each `field_id` and its type are agreed upon by the communicating parties; no extra type catalog is stored in the buffer.
 
-业务字段 `N` 直接写入 FlatBuffers vtable 槽位 `N`，不需要 Entry 数组或二分查找。
-槽位 `0` 也是普通业务字段，有效 ID 为 `0..32764`。所有显式调用 `set_*` 写入的标量字段（包括 `false` / `0`）都会完整写入缓冲区并占用 vtable 槽位，因此 `rapidbuf_obj_has` 严格表示“发送方是否写入了该字段”；未写入的标量字段在读取时返回默认值 `0` / `false`。
+Business field `N` is written directly to FlatBuffers vtable slot `N`, without an entry array or binary search.
+Slot `0` is a regular business field as well; valid IDs range from `0..32764`. Every scalar field explicitly written via `set_*` (including `false` / `0`) is written to the buffer and occupies a vtable slot, so `rapidbuf_obj_has` strictly indicates whether the sender wrote that field; unwritten scalar fields return the default value `0` / `false` when read.
 
-数组字段直接保存 FlatBuffers vector，没有包装 table。空数组写为空 vector，不携带元素类型。
-`rapidbuf_reader_open` 只验证根 table 结构；Reader 保存输入指针和长度，对象与数组使用带内部
-标记的缓冲区偏移作为句柄，getter 直接按小端布局读取 vtable 槽位、间接偏移与 vector 并做边界校验。
-读取统一使用 `rapidbuf_obj_get_*`、`rapidbuf_obj_get_object/array` 和 `rapidbuf_get_arr_*`。
+Array fields are stored directly as FlatBuffers vectors without a wrapper table. Empty arrays are written as empty vectors without an element type tag.
+`rapidbuf_reader_open` validates only the root table structure; `Reader` stores the input pointer and length, uses tagged buffer offsets as handles for objects and arrays, and getters read vtable slots, indirect offsets, and vectors directly in little-endian layout with bounds checking.
+Reading is performed uniformly via `rapidbuf_obj_get_*`, `rapidbuf_obj_get_object/array`, and `rapidbuf_get_arr_*`.
 
-稀疏大 ID 会使 vtable 按最大 ID 增长，性能敏感协议应使用连续的小 ID。
-Rapidbuf 输出就是普通 FlatBuffers 数据；原生 `Table` 以及字段编号、类型和默认值都匹配的
-`.fbs` 生成代码可以直接读取，反向读取也同样成立。当前 API 的标量默认值固定为 `0`，
-包含非零默认值的 schema 应由调用方另行处理。测试包含 Rapidbuf 与原生构建结果的双向互读。
+Sparse large IDs grow the vtable proportionally to the highest ID written, so performance-sensitive protocols should use compact sequential IDs.
+Rapidbuf output is standard FlatBuffers data; native `Table` accessors and `.fbs`-generated code with matching field numbers, types, and default values can read it directly, and vice versa. The current API fixes scalar defaults to `0`; schemas with non-zero defaults should be handled separately by the caller. The test suite verifies bidirectional interoperability between Rapidbuf and native FlatBuffers builders.
 
-没有 schema 就无法递归推断任意 table/vector 的类型，因此 Reader 不提供运行时字段类型查询。
-处理不受信任的数据时，应先按业务 schema 使用 FlatBuffers Verifier 完整验证；根结构校验
-不能代替业务字段和嵌套对象验证。
+Without a schema, arbitrary table/vector types cannot be inferred recursively, so `Reader` does not provide runtime field type reflection.
+When handling untrusted input, validate the buffer against your business schema using a FlatBuffers `Verifier`; root-table validation alone does not replace field-level and nested-object validation.
 
-## 流式构建
+## Streaming Build
 
-`rapidbuf_builder_create` 自动打开根对象。标量直接写入当前对象；嵌套对象和数组使用 begin/end
-限定作用域，`finish` 自动关闭根对象。字符串和批量数组立即写入 FlatBuffers，当前对象只暂存
-标量字段和已完成子对象的 offset，不再保存完整业务对象树。
+`rapidbuf_builder_create` automatically opens the root object. Scalars are written directly to the current object; nested objects and arrays use `begin`/`end` scopes, and `finish` automatically closes the root object. Strings and bulk arrays are written into FlatBuffers immediately; the current object only stages scalar fields and offsets of completed child objects rather than holding a full in-memory object tree.
 
 ```c
 rapidbuf_builder_t *builder = NULL;
@@ -93,12 +94,11 @@ rapidbuf_buf_free(&output);
 rapidbuf_builder_destroy(builder);
 ```
 
-若发送层在当前作用域内立即消费缓冲区且希望避免一次分配与拷贝，可使用零拷贝视图完成接口 `rapidbuf_builder_finish_view(builder, &view)`（借用 Builder 内部缓冲区，在 `rapidbuf_builder_destroy(builder)` 之前有效）。
+If the transport layer consumes the buffer immediately within the current scope and wants to avoid an extra allocation and copy, use the zero-copy view completion API `rapidbuf_builder_finish_view(builder, &view)` (borrows the Builder's internal buffer and remains valid until `rapidbuf_builder_destroy(builder)`).
 
-对象或数组作为数组元素时，begin 的 field ID 使用 `RAPIDBUF_NO_FIELD`。`finish` 时仍存在
-未关闭的嵌套对象或数组会返回 `RAPIDBUF_INVALID_STATE`。
+When an object or array is an array element, pass `RAPIDBUF_NO_FIELD` as the `field_id` to `begin`. Calling `finish` while nested objects or arrays remain unclosed returns `RAPIDBUF_INVALID_STATE`.
 
-## 直接读取
+## Direct Reading
 
 ```c
 rapidbuf_reader_t reader = {NULL, 0};
@@ -117,15 +117,13 @@ rapidbuf_i32_view_t view = {NULL, 0};
 rapidbuf_get_arr_i32_view(&reader, values, &view);
 ```
 
-标量缺失时返回 `0`，与原生 `GetField` 的默认行为一致；字符串、bytes、对象和数组缺失时返回
-`RAPIDBUF_FIELD_MISSING`。字符串、字节和嵌套数组元素分别使用
-`rapidbuf_get_arr_string/bytes/object/array` 按索引读取，调用方必须按协议选择正确类型。
+Missing scalars return `0`, matching native `GetField` default behavior; missing strings, bytes, objects, and arrays return `RAPIDBUF_FIELD_MISSING`. String, bytes, and nested array elements are read by index via `rapidbuf_get_arr_string/bytes/object/array`, and callers must select the matching type per their protocol.
 
-## 构建
+## Building
 
-需要 CMake 3.14 或更高版本（使用 `CMakePresets.json` 预设时需 CMake 3.20+）以及 C++11 编译器。构建系统默认使用仓库顶层的 `3rdparty/flatbuffers-25.12.19/include`（也可通过 `-DRAPIDBUF_FLATBUFFERS_INCLUDE_DIR=/path/to/include` 指定外部 FlatBuffers 头文件路径）。
+Requires CMake 3.14 or higher (CMake 3.20+ when using `CMakePresets.json`) and a C++11 compiler. By default, the build uses the vendored `3rdparty/flatbuffers-25.12.19/include` at the repository root (or specify an external FlatBuffers include path via `-DRAPIDBUF_FLATBUFFERS_INCLUDE_DIR=/path/to/include`).
 
-| 预设 | 平台 | 动态库文件名 |
+| Preset | Platform | Shared Library Filename |
 | --- | --- | --- |
 | `debug-dll-x64` | Windows MSVC x64 Debug | `rapidbuf_win_x64_v1.0.0.dll` |
 | `release-dll-x64` | Windows MSVC x64 Release | `rapidbuf_win_x64_v1.0.0.dll` |
@@ -134,81 +132,81 @@ rapidbuf_get_arr_i32_view(&reader, values, &view);
 | `release-dylib-macos-x86_64` | macOS x86_64 | `rapidbuf_macos_x64_v1.0.0.dylib` |
 | `release-so-linux` | Linux x64 | `rapidbuf_linux_x64_v1.0.0.so` |
 
-Windows 示例：
+Windows example:
 
 ```powershell
 cmake --preset release-dll-x64
 cmake --build --preset release-dll-x64
 ```
 
-macOS arm64 示例：
+macOS arm64 example:
 
 ```sh
 cmake --preset release-dylib-macos-arm64
 cmake --build --preset release-dylib-macos-arm64 --parallel
 ```
 
-Linux 示例：
+Linux example:
 
 ```sh
 cmake --preset release-so-linux
 cmake --build --preset release-so-linux --parallel
 ```
 
-产物生成在对应 preset 的 `build` 子目录。Visual Studio 等多配置生成器会再增加配置名子目录。
-也可通过 `cmake --install` 安装动态库和 `include/rapidbuf.h`。
+Artifacts are generated in the corresponding preset's `build` subdirectory. Multi-config generators such as Visual Studio add an extra configuration subdirectory.
+You can also install the shared library and `include/rapidbuf.h` via `cmake --install`.
 
-测试（预设 build 仅构建 `rapidbuf` 目标，运行 `ctest` 前需先构建测试目标）：
+Tests (preset builds only build the `rapidbuf` target; build all targets before running `ctest`):
 
 ```sh
 cmake --build build/macos-release-arm64 --parallel
 ctest --test-dir build/macos-release-arm64 --output-on-failure
 ```
 
-## 性能测试报告
+## Benchmark Report
 
-测试环境：Apple M4 arm64、Apple Clang 21（Release `-O3 -DNDEBUG`）、Node.js（V8）、CPython 3 标准库；每项测试均经预热后自动校准迭代次数，取 **7 轮中位数**。以下数据仅代表对应样本与测试机表现，实际吞吐随字段分布与硬件而异。
+Test environment: Apple M4 arm64, Apple Clang 21 (Release `-O3 -DNDEBUG`), Node.js (V8), CPython 3 standard library. Each test calibrates its iteration count after warmup and reports the **median of 7 runs**. Results reflect the sampled payloads and test machine; actual throughput varies with field layout and hardware.
 
-### 1. C++ 核心 vs 原生 FlatBuffers / FlexBuffers
+### 1. C++ Core vs Native FlatBuffers / FlexBuffers
 
-`tests/benchmark.cpp` 使用 `FlatBufferBuilder`、`Table` 和 `Verifier` 直接构建与读取相同逻辑数据（标量、字符串、64 字节二进制、128 个 `double`、32 个 `int32` 及嵌套子对象，包体 **1,376 B**）：
+`tests/benchmark.cpp` builds and reads the same logical payload (scalars, string, 64-byte binary, 128 `double`s, 32 `int32`s, and a nested child object, **1,376 B** total) using `FlatBufferBuilder`, `Table`, and `Verifier`:
 
-| 操作 | Rapidbuf（动态库） | Rapidbuf（静态库） | 原生 FlatBuffers | 比值（动态库/原生） |
+| Operation | Rapidbuf (Shared) | Rapidbuf (Static) | Native FlatBuffers | Ratio (Shared / Native) |
 | --- | ---: | ---: | ---: | ---: |
-| 构建 + 独立拷贝（`finish`） | 177.0 ns | 174.8 ns | 163.9 ns | **1.08x** |
-| 零拷贝视图构建（`finishView`） | **139.8 ns** | — | — | 省去 `malloc` + `memcpy`（约 715 万次/秒） |
-| 打开 + 根表校验 + 读取整组字段 | 41.0 ns | 38.5 ns | 2.5 ns | 16.38x |
-| 缓存 Reader 读取整组字段 | 34.0 ns | 31.8 ns | 2.5 ns | 13.59x（约 2,940 万次/秒） |
-| 包体大小 | **1,376 B** | **1,376 B** | **1,376 B** | **1.00x（字节级一致）** |
+| Build + independent copy (`finish`) | 177.0 ns | 174.8 ns | 163.9 ns | **1.08x** |
+| Zero-copy view build (`finishView`) | **139.8 ns** | — | — | Avoids `malloc` + `memcpy` (~7.15M ops/s) |
+| Open + root verify + read all fields | 41.0 ns | 38.5 ns | 2.5 ns | 16.38x |
+| Cached Reader read all fields | 34.0 ns | 31.8 ns | 2.5 ns | 13.59x (~29.4M ops/s) |
+| Payload size | **1,376 B** | **1,376 B** | **1,376 B** | **1.00x (byte-identical)** |
 
-- **构建开销**：得益于线程本地 `Builder` 复用槽、`field_id < 256` 的 256 位位图 `O(1)` 判重及未初始化连续向量直写，带独立拷贝的构建耗时仅比原生手写慢约 **8%**。
-- **读取差异说明**：原生 `Table::GetField` 为无边界检查的头文件中内联指针偏移访问；Rapidbuf 每次读取跨越 C ABI 调用并执行完整的 `vtable`、`object_size` 内联区间与缓冲区越界校验，打开和读取全程零堆内存分配。
-- **对比 Google FlexBuffers（同为免 `.fbs` 无 Schema 二进制方案）**：在相同 1,376 B 真实 64 位浮点混合负载下，FlexBuffers 包体为 `1,379 B`、写入 `1,870.1 ns`、读取 `104.4 ns`；Rapidbuf 写入**快 13.5x**（省去字符串 Key 排序与动态位宽探测），读取**快 2.0x**（整数槽位 `O(1)` 寻址 vs 字符串 Key 二分查找）。
+- **Build overhead**: With thread-local `Builder` reuse slots, a 256-bit bitmap `O(1)` duplicate check for `field_id < 256`, and direct uninitialized contiguous vector writes, `finish` with an independent copy is only ~**8%** slower than handwritten native FlatBuffers.
+- **Read difference**: Native `Table::GetField` is an unchecked header-inlined pointer offset read; Rapidbuf crosses the C ABI per read and performs full `vtable`, inline `object_size` range, and buffer bounds checks, with zero heap allocations during open and read.
+- **vs. Google FlexBuffers (also a schema-less `.fbs`-free binary format)**: On the same 1,376 B mixed 64-bit float payload, FlexBuffers produces `1,379 B`, writes in `1,870.1 ns`, and reads in `104.4 ns`; Rapidbuf writes **13.5x faster** (no string key sorting or dynamic bit-width probing) and reads **2.0x faster** (integer slot `O(1)` indexing vs. string key binary search).
 
-### 2. C++ 核心 vs RapidJSON
+### 2. C++ Core vs RapidJSON
 
-对标同机 `-O3` 编译的 `RapidJSON`（复用 `StringBuffer` + `Writer` 流式写入 vs `rapidbuf::Builder::finishView`；`Document::Parse` vs `rapidbuf::Reader`）：
+Compared against `-O3` compiled `RapidJSON` on the same machine (reused `StringBuffer` + `Writer` streaming write vs. `rapidbuf::Builder::finishView`; `Document::Parse` vs. `rapidbuf::Reader`):
 
-| 场景 | 指标 | Rapidbuf | RapidJSON | Rapidbuf 优势 |
-| --- | --- | ---: | ---: | --- |
-| **纯控制信令小对象**<br>（无数组：6 标量 + 2 字符串 + 嵌套对象） | 包体大小<br>流式写入<br>全字段读取<br>仅读头部 1 个路由字段 | **136 B**<br>**102.9 ns**<br>**57.5 ns**<br>**9.1 ns** | 139 B<br>305.7 ns<br>413.5 ns<br>413.5 ns（需全解析） | 体积相当<br>**快 3.0x**<br>**快 7.2x**<br>**快 46x**（`O(1)` 局部跳读） |
-| **标准混合业务包**<br>（标量 + 64B 字节 + 128×`f64` + 32×`i32` + 子对象） | 包体大小<br>流式写入<br>整包读取 | **1,376 B**<br>**139.1 ns**<br>**58.1 ns** | 2,103 B<br>4,069.0 ns<br>2,894.3 ns | **体积小 35%**<br>**快 29.3x**<br>**快 49.8x** |
-| **CAD 几何网格坐标**<br>（元数据 + 16,384 个 `double` 顶点） | 包体大小<br>流式写入<br>读取（零拷贝视图） | **131.1 KB**<br>**1.82 µs**<br>**14.1 ns** | 258.8 KB<br>583.4 µs<br>242.7 µs | **体积减半（IEEE-754 零精度损失）**<br>**快 321x**<br>**快 17,240x** |
+| Scenario | Metric | Rapidbuf | RapidJSON | Rapidbuf Advantage |
+| --- | --- | ---: | ---: | ---: |
+| **Control Signaling Small Object**<br>(no arrays: 6 scalars + 2 strings + nested object) | Payload size<br>Streaming write<br>Full-object read<br>Read 1 routing header field | **136 B**<br>**102.9 ns**<br>**57.5 ns**<br>**9.1 ns** | 139 B<br>305.7 ns<br>413.5 ns<br>413.5 ns (full parse required) | Comparable size<br>**3.0x faster**<br>**7.2x faster**<br>**46x faster** (`O(1)` partial jump read) |
+| **Standard Mixed Business Payload**<br>(scalars + 64B bytes + 128×`f64` + 32×`i32` + child object) | Payload size<br>Streaming write<br>Full-payload read | **1,376 B**<br>**139.1 ns**<br>**58.1 ns** | 2,103 B<br>4,069.0 ns<br>2,894.3 ns | **35% smaller**<br>**29.3x faster**<br>**49.8x faster** |
+| **CAD Geometry Mesh Coordinates**<br>(metadata + 16,384 `double` vertices) | Payload size<br>Streaming write<br>Read (zero-copy view) | **131.1 KB**<br>**1.82 µs**<br>**14.1 ns** | 258.8 KB<br>583.4 µs<br>242.7 µs | **50% smaller (zero IEEE-754 precision loss)**<br>**321x faster**<br>**17,240x faster** |
 
-### 3. TypeScript 与 Python 纯原生实现表现
+### 3. TypeScript & Python Pure Native Implementations
 
-两门动态语言均采用零原生动态库依赖实现，支持实例 `reset()` 复用与对齐数值数组的零拷贝视图（`TypedArray` / `memoryview`）：
+Both dynamic languages use zero-native-dependency implementations with instance `reset()` reuse and zero-copy views (`TypedArray` / `memoryview`) for aligned numeric arrays:
 
-| 语言与测试项 | Rapidbuf | 语言内置 `JSON` 基线 | 对比结果 |
+| Language & Benchmark | Rapidbuf | Built-in `JSON` Baseline | Comparison |
 | --- | ---: | ---: | --- |
-| **TypeScript** 1,376 B 构建（`TypedArray` + `finishView` 复用） | **449.1 ns** | 2,964.9 ns (`JSON.stringify`) | **快 6.6x**（约 222 万次/秒） |
-| **TypeScript** 1,376 B 构建（普通 `Array` + `finish` 拷贝） | **2,082.7 ns** | 2,964.9 ns (`JSON.stringify`) | **快 1.4x** |
-| **TypeScript** 1,376 B 读取（`reset` + 零拷贝 `View`） | **362.7 ns** | 2,572.8 ns (`JSON.parse`) | **快 7.1x**（约 275 万次/秒） |
-| **TypeScript** 3,000 对象数组构建（同构 / 异构 `vtable` 哈希去重） | **0.186 ms / 1.12 ms** | — | 同构平均 **62 ns/对象** |
-| **Python** 1.3 KB 复合小包（构建 / 读取） | 30.8 µs / 17.6 µs | 18.0 µs / 10.8 µs (`json`) | 多标量字段受限于纯 Python 调用开销，略慢于 C 扩展 `json` |
-| **Python** 128 KB 几何数组（16,384×`f64` 构建 / `memoryview` 读取） | **13.0 µs / 5.25 µs** | 2,098.9 µs / 741.7 µs (`json`) | 构建**快 161x**，读取**快 141x** |
+| **TypeScript** 1,376 B build (`TypedArray` + `finishView` reuse) | **449.1 ns** | 2,964.9 ns (`JSON.stringify`) | **6.6x faster** (~2.22M ops/s) |
+| **TypeScript** 1,376 B build (plain `Array` + `finish` copy) | **2,082.7 ns** | 2,964.9 ns (`JSON.stringify`) | **1.4x faster** |
+| **TypeScript** 1,376 B read (`reset` + zero-copy `View`) | **362.7 ns** | 2,572.8 ns (`JSON.parse`) | **7.1x faster** (~2.75M ops/s) |
+| **TypeScript** 3,000-object array build (homogeneous / heterogeneous `vtable` hash dedup) | **0.186 ms / 1.12 ms** | — | **62 ns/object** avg (homogeneous) |
+| **Python** 1.3 KB mixed payload (build / read) | 30.8 µs / 17.6 µs | 18.0 µs / 10.8 µs (`json`) | Pure-Python call overhead on many scalar fields makes it slightly slower than C-extension `json` |
+| **Python** 128 KB geometry array (16,384×`f64` build / `memoryview` read) | **13.0 µs / 5.25 µs** | 2,098.9 µs / 741.7 µs (`json`) | **161x faster** build, **141x faster** read |
 
-运行 C++ 基准测试：
+Run the C++ benchmark:
 
 ```sh
 cmake -S . -B build/stream-release -DCMAKE_BUILD_TYPE=Release
@@ -216,24 +214,23 @@ cmake --build build/stream-release --target rapidbuf_benchmark --parallel
 build/stream-release/rapidbuf_benchmark
 ```
 
-## 原生 CMake 链接
+## Native CMake Linking
 
 ```cmake
 add_subdirectory(path/to/rapidbuf)
 target_link_libraries(vendor PRIVATE Rapidbuf::Rapidbuf)
 ```
 
-静态链接使用 `Rapidbuf::RapidbufStatic`。链接目标会向调用方传递 `RAPIDBUF_BUILD`，
-业务代码包含 `rapidbuf.h` 后直接调用原生导出，不经过函数表或全局加载状态。
+For static linking, use `Rapidbuf::RapidbufStatic`. Linking targets propagate `RAPIDBUF_BUILD` to consumers; application code includes `rapidbuf.h` and calls native exports directly without a function table or global loader state.
 
-## 动态加载
+## Dynamic Loading
 
-加载器要求传入动态库绝对路径，按函数名解析全部 61 个导出并在打开时自动校验 `rapidbuf_get_abi_version() == 1`（不匹配时卸载并返回/抛出 `RAPIDBUF_ABI_MISMATCH`）。C / C++ 加载器与动态库按同一发布包配套使用；C# 版 `csharp/Rapidbuf.cs` 与 Python 版 `python/rapidbuf.py` 则采用纯托管/标准库零依赖实现（无需动态库）。
-宿主进程架构必须与动态库架构一致。
+The loader requires an absolute path to the shared library, resolves all 61 exports by symbol name, and automatically verifies `rapidbuf_get_abi_version() == 1` on open (unloading and returning/setting `RAPIDBUF_ABI_MISMATCH` on mismatch). The C/C++ loaders must match the shared library release; C# (`csharp/Rapidbuf.cs`) and Python (`python/rapidbuf.py`) are pure managed/stdlib zero-dependency implementations requiring no shared library.
+The host process architecture must match the shared library architecture.
 
 ### C99
 
-保留 `loader/c/rapidbuf-c.h` 与 `include/rapidbuf.h` 的相对目录结构，包含前者即可：
+Preserve the relative directory structure between `loader/c/rapidbuf-c.h` and `include/rapidbuf.h`, then include the former:
 
 ```c
 rapidbuf_library_t library = {0};
@@ -244,7 +241,7 @@ if (rapidbuf_open(&library, "/absolute/path/rapidbuf.dylib") == RAPIDBUF_OK) {
     if (library.api.rapidbuf_builder_create(&builder) == RAPIDBUF_OK) {
         library.api.rapidbuf_set_obj_u32(builder, 1, 42);
         if (library.api.rapidbuf_builder_finish(builder, &output) == RAPIDBUF_OK) {
-            /* 使用 output.data / output.size */
+            /* Use output.data / output.size */
             library.api.rapidbuf_buf_free(&output);
         }
         library.api.rapidbuf_builder_destroy(builder);
@@ -253,11 +250,11 @@ if (rapidbuf_open(&library, "/absolute/path/rapidbuf.dylib") == RAPIDBUF_OK) {
 }
 ```
 
-纯 C 通过 `library.api.rapidbuf_*` 成员调用。加载器必须零初始化，打开后不能移动或复制。
+Pure C callers invoke functions through `library.api.rapidbuf_*`. The loader struct must be zero-initialized and must not be moved or copied after opening.
 
 ### C++03
 
-包含 `loader/cpp/rapidbuf-cpp.h`，通过 `rapidbuf_loader::open` 打开：
+Include `loader/cpp/rapidbuf-cpp.h` and open via `rapidbuf_loader::open`:
 
 ```cpp
 rapidbuf_library_t library = {0};
@@ -271,19 +268,17 @@ if (rapidbuf_loader::open(&library, "/absolute/path/rapidbuf.dylib") == RAPIDBUF
 }
 ```
 
-打开成功后，可以直接调用 `rapidbuf_builder_create`、
-`rapidbuf_set_obj_u32` 等同名函数，与原生 CMake 链接的业务代码完全一致。
-这些 inline 包装定义在 `rapidbuf-cpp.h`，动态 C++ 的业务翻译单元统一包含该头文件，
-同一调用模块的多个翻译单元共享当前函数表。原生链接只需要包含 `rapidbuf.h`。
-非构建模式下 `RAPIDBUF_EXPORT` 为空，因此原生声明可以与动态 inline 定义共存；`RAPIDBUF_CALL` 始终保留。
-`rapidbuf_loader::close` 会先解除对应的函数表引用再卸载 DLL，此后状态接口返回 `RAPIDBUF_NOT_LOADING`。
+Once opened, you can call `rapidbuf_builder_create`, `rapidbuf_set_obj_u32`, and all other functions directly by the same names as in native CMake-linked code.
+These inline wrappers are defined in `rapidbuf-cpp.h`; all dynamic-C++ translation units in a module should include it so they share the active function table. Native linking only needs `rapidbuf.h`.
+Outside build mode `RAPIDBUF_EXPORT` is empty, allowing native declarations to coexist with dynamic inline definitions; `RAPIDBUF_CALL` is always preserved.
+`rapidbuf_loader::close` clears the matching function table reference before unloading the DLL, after which status APIs return `RAPIDBUF_NOT_LOADING`.
 
-设置和清空函数表不加锁，应在工作线程启动前或退出后执行。
-如果注入过自定义函数表，关闭动态库前应恢复该加载器的表或清空自定义表。
+Setting and clearing the function table is unlocked and should happen before worker threads start or after they exit.
+If a custom function table was injected, restore the loader's table or clear the custom table before closing the library.
 
-### C++ 面向对象封装（`include/rapidbuf.hpp`）
+### C++ Object-Oriented Wrapper (`include/rapidbuf.hpp`)
 
-无论是静态链接（直接包含 `rapidbuf.hpp`）还是动态加载（先包含 `loader/cpp/rapidbuf-cpp.h` 再包含 `rapidbuf.hpp`），均推荐使用与 TS / C# / Python 接口风格一致的栈上 `rapidbuf::Builder` 与无公开 `root` 的 `rapidbuf::Reader`。`get*Array` / `get*View` 在字段缺失时与 TS / C# / Python 统一返回空容器/`true`（仅缓冲区损坏或无效句柄返回 `false`），同时提供 `reset()` 与零拷贝 `getStringView` / `getBytesView`：
+Works identically in both static linking (include `rapidbuf.hpp` directly) and dynamic loading (include `loader/cpp/rapidbuf-cpp.h` before `rapidbuf.hpp`). Provides stack-allocated `rapidbuf::Builder` and `rapidbuf::Reader` (without an exposed `root` handle) aligned with the TS / C# / Python APIs. `get*Array` / `get*View` return empty containers and `true` when a field is missing (returning `false` only on corrupted buffers or invalid handles), and also provide `reset()` and zero-copy `getStringView` / `getBytesView`:
 
 ```cpp
 #include "rapidbuf.hpp"
@@ -291,7 +286,7 @@ if (rapidbuf_loader::open(&library, "/absolute/path/rapidbuf.dylib") == RAPIDBUF
 rapidbuf::Builder builder;
 builder.setString(1, "liao");
 builder.setUint32(2, 10086U);
-builder.setInt32Array(3, std::vector<int32_t>{10, 20}); // C++03 下传入 std::vector 即可
+builder.setInt32Array(3, std::vector<int32_t>{10, 20}); // Pass a std::vector in C++03
 
 uint8_t *data = NULL;
 uint32_t size = 0U;
@@ -307,7 +302,7 @@ if (builder.finish(data, size)) {
 
 ### C#
 
-将 `csharp/Rapidbuf.cs` 加入项目（零原生 DLL 依赖，接口与 C++ `rapidbuf.hpp` / TypeScript `rapidbuf` 对齐）：
+Add `csharp/Rapidbuf.cs` to your project (zero native DLL dependencies, API aligned with C++ `rapidbuf.hpp` / TypeScript `rapidbuf`):
 
 ```csharp
 using RapidbufNet;
@@ -329,7 +324,7 @@ using (var builder = Rapidbuf.CreateBuilder())
 
 ### Python
 
-将 `python/rapidbuf.py` 加入模块搜索路径（零原生动态库依赖，兼容 Python 3.9+，接口与 C++ / TypeScript / C# 对齐）：
+Add `python/rapidbuf.py` to your module search path (zero native library dependencies, Python 3.9+, API aligned with C++ / TypeScript / C#):
 
 ```python
 from rapidbuf import Rapidbuf
@@ -345,10 +340,14 @@ with Rapidbuf.open_reader(data) as reader:
     values_read = reader.get_int32_array(1)
 ```
 
-## 生命周期与视图
+## Lifecycle & Views
 
-- Builder 使用 `rapidbuf_builder_destroy` 释放，创建时自动打开根对象，`finish` 后不能继续写入或再次完成。
-- `rapidbuf_buf_t` 使用 `rapidbuf_buf_free` 释放。C# 和 Python 采用纯本地实现，无需手动释放原生缓冲区。
-- C Reader 是无所有权的值类型，不需要 `close`；读取期间必须保持输入缓冲区地址和内容有效，句柄只能使用本 Reader 返回的值。
-- 字符串、字节字段和数值数组视图借用 Reader 的输入数据，其有效期受输入缓冲区和 Reader 生命周期约束。
-- 所有 C / C++ 原生 Builder、视图和原生输出都应在卸载动态库前完成清理。C# 的 `Dispose` 用于归还线程本地复用实例；Python 的 `Reader.close()`（或 `with` 上下文）用于释放底层 `memoryview` 引用。
+- Destroy Builders with `rapidbuf_builder_destroy`. The root object opens on creation, and no further writes or finishes are allowed after `finish`.
+- Free `rapidbuf_buf_t` with `rapidbuf_buf_free`. C# and Python use pure native implementations and require no manual native buffer deallocation.
+- The C `Reader` is a non-owning value type and needs no `close`; keep the input buffer address and contents valid while reading, and only use handles returned by that `Reader`.
+- String, bytes, and numeric array views borrow the `Reader`'s input buffer; their validity is bounded by the input buffer and `Reader` lifetime.
+- Clean up all C/C++ native Builders, views, and native output buffers before unloading the shared library. C#'s `Dispose` returns thread-local pooled instances; Python's `Reader.close()` (or `with` context) releases underlying `memoryview` references.
+
+## License
+
+[Apache-2.0](./LICENSE)

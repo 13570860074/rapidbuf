@@ -8,6 +8,7 @@ Designed for high-throughput structured binary payloads across modern browsers, 
 
 ## Features
 
+- **RapidJSON-like streaming ergonomics**: Top-down stack-based streaming writes (`beginObject`/`endObject`, `beginArray`/`endArray`, `set*`/`add*`) and direct field reads closely mirror `RapidJSON`'s `Writer` / reader workflow (simply replacing string keys with integer `fieldId` enums), without raw `FlatBufferBuilder`'s bottom-up child-offset ordering constraint.
 - **Zero runtime dependencies**: Built directly over `Uint8Array` without `flatbuffers` runtime packages, `DataView`, or Node-only APIs.
 - **Schema-less FlatBuffers wire format**: Business `fieldId` (`0..32764`) maps directly to FlatBuffers vtable slots; outputs are byte-compatible with native FlatBuffers tables and vectors.
 - **Zero-parse random-access reads**: `openReader` validates only the root table header with zero DOM tree allocation; fields are resolved in `O(1)` via vtable offsets, and aligned numeric vectors (`Float64Array`, `Int32Array`, etc.) borrow the input buffer directly without copying.

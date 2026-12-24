@@ -8,6 +8,7 @@
 
 ## 特性
 
+- **类 RapidJSON 的流式读写体验**：采用自顶向下的栈式流式构建（`beginObject`/`endObject`、`beginArray`/`endArray`、`set*`/`add*`）与按字段读取方式，使用习惯与 `RapidJSON` 高度相似（仅以整型枚举 `fieldId` 替代字符串 Key），无需像原生 `FlatBufferBuilder` 那样自底向上预构建子节点偏移。
 - **零运行时依赖**：直接基于 `Uint8Array` 实现反向二进制写入与读取，不依赖官方 `flatbuffers` 运行时、`DataView` 或任何 Node 专属模块。
 - **免编译兼容 FlatBuffers 线格式**：业务 `fieldId`（`0..32764`）直接映射到 FlatBuffers `vtable` 槽位，产出结果与原生 C/C++ FlatBuffers 字节级互通。
 - **零解析 `O(1)` 按需读取**：`openReader` 仅校验根表头，不构建中间 DOM 对象树；按字段偏移直接跳转读取，字节对齐的数值向量（`Float64Array`、`Int32Array` 等）直接零拷贝借用输入缓冲区。
